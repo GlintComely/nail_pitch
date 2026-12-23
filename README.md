@@ -5,6 +5,17 @@
 - 开源地址：https://github.com/GlintComely/nail_pitch
 - 开源协议：[MIT License](LICENSE)
 
+## 界面预览
+
+> 同时展示 4 个核心页面与内置 4 套主题（专业深色 / 翠绿浅色 / 深海幽蓝 / 暖纸琥珀）。
+
+<p align="center">
+  <img src="docs/screenshots/pitch_roll_dark.jpg" width="23%" alt="卷帘 · 专业深色" />
+  <img src="docs/screenshots/tuner_light.jpg" width="23%" alt="仪表 · 翠绿浅色" />
+  <img src="docs/screenshots/harmonics_ocean.jpg" width="23%" alt="泛音 · 深海幽蓝" />
+  <img src="docs/screenshots/metronome_paper.jpg" width="23%" alt="节拍 · 暖纸琥珀" />
+</p>
+
 ## 功能概览
 
 顶部 5 个独立 Tab（切换时底层音频流持续运行）：
