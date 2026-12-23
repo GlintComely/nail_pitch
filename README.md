@@ -1,6 +1,9 @@
 # NailPitch
 
-面向 Android 人声场景的实时声学工具箱（Flutter），集成了**音高卷帘监测、半音调音仪表、FFT 频谱瀑布图与泛音列测量、低延迟节拍器**以及可切换的 **4 套主题**。
+🎵 面向 Android 人声场景的实时声学工具箱（Flutter），集成了**音高卷帘监测、半音调音仪表、FFT 频谱瀑布图与泛音列测量、低延迟节拍器**以及可切换的 **4 套主题**。
+
+- 开源地址：https://github.com/GlintComely/nail_pitch
+- 开源协议：[MIT License](LICENSE)
 
 ## 功能概览
 
@@ -63,6 +66,12 @@ flutter pub get
 flutter analyze
 flutter test
 flutter build apk --debug
+# 或打包按架构拆分的 Release APK（R8 压缩与资源裁剪，arm64-v8a 约 16.4 MB）
+flutter build apk --release --split-per-abi
 # 或连接真机直接运行
 flutter run
 ```
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

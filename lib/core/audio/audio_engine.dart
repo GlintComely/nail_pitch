@@ -322,6 +322,11 @@ class AudioEngine extends ChangeNotifier {
 
   @override
   void dispose() {
+    final writer = _wavWriter;
+    _wavWriter = null;
+    if (writer != null) {
+      unawaited(writer.close());
+    }
     unawaited(_pcmSub?.cancel());
     unawaited(_dspSub?.cancel());
     unawaited(_recorder.dispose());

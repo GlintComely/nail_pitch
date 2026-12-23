@@ -7,16 +7,18 @@ import 'package:flutter/foundation.dart';
 /// playback clock (`positionMs`) that drives the Pitch Roll playhead.
 class PlaybackService extends ChangeNotifier {
   PlaybackService() {
-    _configure();
+    _configFuture = _configure();
   }
 
   final AudioPlayer _player = AudioPlayer();
+  late final Future<void> _configFuture;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<PlayerState>? _stateSub;
 
   String? _loadedPath;
   bool _isPlaying = false;
+  bool _completed = false;
   double _durationMs = 0.0;
   final ValueNotifier<double> positionMs = ValueNotifier<double>(0.0);
 
@@ -46,14 +48,19 @@ class PlaybackService extends ChangeNotifier {
     _stateSub = _player.onPlayerStateChanged.listen((state) {
       _isPlaying = state == PlayerState.playing;
       if (state == PlayerState.completed) {
+        _completed = true;
         positionMs.value = 0.0;
+      } else if (state == PlayerState.playing) {
+        _completed = false;
       }
       notifyListeners();
     });
   }
 
   Future<void> loadFile(String path, {double fallbackDurationMs = 0.0}) async {
+    await _configFuture;
     _loadedPath = path;
+    _completed = false;
     _durationMs = fallbackDurationMs;
     positionMs.value = 0.0;
     await _player.setSource(DeviceFileSource(path));
@@ -61,21 +68,34 @@ class PlaybackService extends ChangeNotifier {
   }
 
   Future<void> play() async {
-    if (_loadedPath == null) return;
+    await _configFuture;
+    final path = _loadedPath;
+    if (path == null) return;
+    if (_completed) {
+      _completed = false;
+      positionMs.value = 0.0;
+      await _player.play(DeviceFileSource(path));
+      return;
+    }
     await _player.resume();
   }
 
   Future<void> pause() async {
+    await _configFuture;
     await _player.pause();
   }
 
   Future<void> stop() async {
+    await _configFuture;
+    _completed = false;
     await _player.stop();
     positionMs.value = 0.0;
     notifyListeners();
   }
 
   Future<void> seek(double targetMs) async {
+    await _configFuture;
+    _completed = false;
     final clamped = _durationMs > 0
         ? targetMs.clamp(0.0, _durationMs)
         : targetMs.clamp(0.0, double.infinity);

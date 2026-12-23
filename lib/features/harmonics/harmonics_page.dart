@@ -33,6 +33,17 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
 
   final Uint8List _pixels = Uint8List(_specWidth * _specHeight * 4);
   ui.Image? _waterfallImage;
+  final ValueNotifier<ui.Image?> _waterfallNotifier =
+      ValueNotifier<ui.Image?>(null);
+  final ValueNotifier<int> _spectrumTick = ValueNotifier<int>(0);
+
+  // Precomputed log-frequency -> FFT bin lookup table so we avoid calling
+  // math.pow(10, ...) 512 times on every incoming FFT frame.
+  Int32List? _colBinStart;
+  Int32List? _colBinEnd;
+  int _cachedFftSize = 0;
+  int _cachedSampleRate = 0;
+
   bool _decoding = false;
   bool _paused = false;
   bool _showHarmonicTable = true;
@@ -40,6 +51,8 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
   SpectrumFrame? _frozenFrame;
   List<HarmonicPartial> _stableHarmonics = const [];
   DateTime _lastHarmonicsAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _lastF0Rounded = -1;
+  bool _lastHasHarmonics = false;
   AudioEngine? _engine;
   AcousticPalette? _activePalette;
 
@@ -95,28 +108,60 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
     }
 
     _pushWaterfallRow(frame, palette);
-    setState(() {
-      _frozenFrame = frame;
-    });
+    _frozenFrame = frame;
+    _spectrumTick.value++;
+
+    // Only rebuild the toolbar/harmonic table when f0 or harmonics actually update.
+    final f0Rounded = (frame.fundamentalHz * 2).round();
+    final hasHarmonics = _stableHarmonics.isNotEmpty;
+    if (hasHarmonics || hasHarmonics != _lastHasHarmonics || f0Rounded != _lastF0Rounded) {
+      _lastHasHarmonics = hasHarmonics;
+      _lastF0Rounded = f0Rounded;
+      setState(() {});
+    }
   }
 
-  void _pushWaterfallRow(SpectrumFrame frame, AcousticPalette palette) {
-    final rowBytes = _specWidth * 4;
-    // Scroll existing rows downward by 1 pixel row.
-    _pixels.setRange(rowBytes, _pixels.length, _pixels, 0);
-
+  void _ensureBinLookup(SpectrumFrame frame) {
+    if (_colBinStart != null &&
+        _cachedFftSize == frame.fftSize &&
+        _cachedSampleRate == frame.sampleRate) {
+      return;
+    }
+    _cachedFftSize = frame.fftSize;
+    _cachedSampleRate = frame.sampleRate;
+    final starts = Int32List(_specWidth);
+    final ends = Int32List(_specWidth);
     final logMin = math.log(_minHz) / math.ln10;
     final logMax = math.log(_maxHz) / math.ln10;
     final binWidth = frame.binWidthHz;
-    final bins = frame.magnitudesDb;
+    final maxBin = frame.magnitudesDb.length - 1;
 
     for (int x = 0; x < _specWidth; x++) {
       final f0 = math.pow(10, logMin + (x / _specWidth) * (logMax - logMin)).toDouble();
       final f1 = math
           .pow(10, logMin + ((x + 1) / _specWidth) * (logMax - logMin))
           .toDouble();
-      final i0 = (f0 / binWidth).floor().clamp(1, bins.length - 1);
-      final i1 = (f1 / binWidth).ceil().clamp(i0, bins.length - 1);
+      final i0 = (f0 / binWidth).floor().clamp(1, maxBin);
+      final i1 = (f1 / binWidth).ceil().clamp(i0, maxBin);
+      starts[x] = i0;
+      ends[x] = i1;
+    }
+    _colBinStart = starts;
+    _colBinEnd = ends;
+  }
+
+  void _pushWaterfallRow(SpectrumFrame frame, AcousticPalette palette) {
+    _ensureBinLookup(frame);
+    final starts = _colBinStart!;
+    final ends = _colBinEnd!;
+    final rowBytes = _specWidth * 4;
+    // Scroll existing rows downward by 1 pixel row.
+    _pixels.setRange(rowBytes, _pixels.length, _pixels, 0);
+
+    final bins = frame.magnitudesDb;
+    for (int x = 0; x < _specWidth; x++) {
+      final i0 = starts[x];
+      final i1 = ends[x];
       double maxDb = bins[i0];
       for (int i = i0 + 1; i <= i1; i++) {
         if (bins[i] > maxDb) maxDb = bins[i];
@@ -146,9 +191,8 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
           return;
         }
         final old = _waterfallImage;
-        setState(() {
-          _waterfallImage = img;
-        });
+        _waterfallImage = img;
+        _waterfallNotifier.value = img;
         old?.dispose();
       },
     );
@@ -157,6 +201,8 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
   @override
   void dispose() {
     _engine?.latestSpectrum.removeListener(_onSpectrumFrame);
+    _waterfallNotifier.dispose();
+    _spectrumTick.dispose();
     _waterfallImage?.dispose();
     super.dispose();
   }
@@ -299,16 +345,21 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
           Expanded(
             flex: _showHarmonicTable ? 42 : 55,
             child: RepaintBoundary(
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: SpectrumPainter(
-                  frame: frame,
-                  palette: palette,
-                  showPeakHold: settings.showPeakHold,
-                  showHarmonicMarkers: settings.showHarmonicMarkers,
-                  minHz: _minHz,
-                  maxHz: _maxHz,
-                ),
+              child: ValueListenableBuilder<int>(
+                valueListenable: _spectrumTick,
+                builder: (context, _, __) {
+                  return CustomPaint(
+                    size: Size.infinite,
+                    painter: SpectrumPainter(
+                      frame: _paused ? _frozenFrame : engine.latestSpectrum.value,
+                      palette: palette,
+                      showPeakHold: settings.showPeakHold,
+                      showHarmonicMarkers: settings.showHarmonicMarkers,
+                      minHz: _minHz,
+                      maxHz: _maxHz,
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -317,12 +368,17 @@ class _HarmonicsPageState extends State<HarmonicsPage> {
           Expanded(
             flex: _showHarmonicTable ? 28 : 45,
             child: RepaintBoundary(
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: SpectrogramPainter(
-                  image: _waterfallImage,
-                  palette: palette,
-                ),
+              child: ValueListenableBuilder<ui.Image?>(
+                valueListenable: _waterfallNotifier,
+                builder: (context, img, __) {
+                  return CustomPaint(
+                    size: Size.infinite,
+                    painter: SpectrogramPainter(
+                      image: img,
+                      palette: palette,
+                    ),
+                  );
+                },
               ),
             ),
           ),

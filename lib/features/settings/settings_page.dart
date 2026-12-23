@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/models/app_settings.dart';
@@ -458,6 +459,29 @@ class SettingsPage extends StatelessWidget {
                   'v1.0.0 · 音高监测 / 调音 / 泛音频谱 / 节拍器',
                   style: TextStyle(color: palette.textSecondary, fontSize: 12),
                 ),
+              ),
+              _DividerLine(palette: palette),
+              ListTile(
+                leading: Icon(Icons.code_rounded, color: palette.textSecondary),
+                title: Text('开源地址', style: TextStyle(color: palette.textPrimary)),
+                subtitle: Text(
+                  'https://github.com/GlintComely/nail_pitch\nMIT License',
+                  style: TextStyle(color: palette.textSecondary, fontSize: 12),
+                ),
+                isThreeLine: true,
+                trailing: Icon(
+                  Icons.copy_rounded,
+                  size: 18,
+                  color: palette.accentColor,
+                ),
+                onTap: () async {
+                  const url = 'https://github.com/GlintComely/nail_pitch';
+                  await Clipboard.setData(const ClipboardData(text: url));
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('已复制开源地址')),
+                  );
+                },
               ),
             ],
           ),

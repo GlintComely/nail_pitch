@@ -433,7 +433,16 @@ class _PitchRollPageState extends State<PitchRollPage>
       _recSeconds.value = 0;
       if (saved != null && mounted) {
         final frames = await context.read<SessionRepository>().loadFrames(saved);
-        await playback.loadFile(saved.audioPath, fallbackDurationMs: saved.durationMs);
+        try {
+          await playback.loadFile(saved.audioPath, fallbackDurationMs: saved.durationMs);
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('录音已保存，但回放加载失败')),
+            );
+          }
+          return;
+        }
         double? firstMidi;
         for (final f in frames) {
           if (f.voiced) {
@@ -492,7 +501,16 @@ class _PitchRollPageState extends State<PitchRollPage>
     PlaybackService playback,
   ) async {
     final frames = await repo.loadFrames(session);
-    await playback.loadFile(session.audioPath, fallbackDurationMs: session.durationMs);
+    try {
+      await playback.loadFile(session.audioPath, fallbackDurationMs: session.durationMs);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('录音文件无法读取或已损坏')),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     double? avgMidi;
     final voiced = frames.where((f) => f.voiced).toList();

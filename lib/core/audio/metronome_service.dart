@@ -32,6 +32,8 @@ class MetronomeService extends ChangeNotifier {
   final AudioPlayer _subPlayer = AudioPlayer();
 
   bool _initialized = false;
+  Future<void>? _initFuture;
+  bool _starting = false;
   bool _isPlaying = false;
   int _bpm = 100;
   int _beatsPerBar = 4;
@@ -69,25 +71,34 @@ class MetronomeService extends ChangeNotifier {
   int get currentSubIndex => _currentSubIndex;
   String get timeSignatureLabel => '$_beatsPerBar/$_beatUnit';
 
-  Future<void> _ensureInitialized() async {
-    if (_initialized) return;
-    _initialized = true;
+  Future<void> _ensureInitialized() {
+    if (_initialized) return Future<void>.value();
+    return _initFuture ??= _doInit();
+  }
 
-    final ctx = AudioContext(
-      android: const AudioContextAndroid(
-        usageType: AndroidUsageType.game,
-        contentType: AndroidContentType.sonification,
-        audioFocus: AndroidAudioFocus.none,
-      ),
-    );
-    for (final p in [_accentPlayer, _normalPlayer, _subPlayer]) {
-      await p.setPlayerMode(PlayerMode.lowLatency);
-      await p.setAudioContext(ctx);
-      await p.setReleaseMode(ReleaseMode.stop);
-      await p.setVolume(_volume);
+  Future<void> _doInit() async {
+    try {
+      final ctx = AudioContext(
+        android: const AudioContextAndroid(
+          usageType: AndroidUsageType.game,
+          contentType: AndroidContentType.sonification,
+          audioFocus: AndroidAudioFocus.none,
+        ),
+      );
+      for (final p in [_accentPlayer, _normalPlayer, _subPlayer]) {
+        await p.setPlayerMode(PlayerMode.lowLatency);
+        await p.setAudioContext(ctx);
+        await p.setReleaseMode(ReleaseMode.stop);
+        await p.setVolume(_volume);
+      }
+
+      await _prepareTimbreFiles(_timbre);
+      _initialized = true;
+    } finally {
+      if (!_initialized) {
+        _initFuture = null;
+      }
     }
-
-    await _prepareTimbreFiles(_timbre);
   }
 
   Future<void> _prepareTimbreFiles(MetronomeTimbre timbre) async {
@@ -209,26 +220,31 @@ class MetronomeService extends ChangeNotifier {
   }
 
   Future<void> start() async {
-    if (_isPlaying) return;
+    if (_isPlaying || _starting) return;
+    _starting = true;
     try {
-      await _ensureInitialized();
-    } catch (_) {
-      // Keep visual pulsing usable even if audio backend fails in tests.
-    }
-    _isPlaying = true;
-    _currentBeatIndex = -1;
-    _currentSubIndex = 0;
-    _clock
-      ..reset()
-      ..start();
-    _nextTickUs = 0.0;
-    notifyListeners();
+      try {
+        await _ensureInitialized();
+      } catch (_) {
+        // Keep visual pulsing usable even if audio backend fails in tests.
+      }
+      _isPlaying = true;
+      _currentBeatIndex = -1;
+      _currentSubIndex = 0;
+      _clock
+        ..reset()
+        ..start();
+      _nextTickUs = 0.0;
+      notifyListeners();
 
-    _schedulerTimer?.cancel();
-    _schedulerTimer = Timer.periodic(
-      const Duration(milliseconds: 4),
-      (_) => _onSchedulerTick(),
-    );
+      _schedulerTimer?.cancel();
+      _schedulerTimer = Timer.periodic(
+        const Duration(milliseconds: 4),
+        (_) => _onSchedulerTick(),
+      );
+    } finally {
+      _starting = false;
+    }
   }
 
   void stop() {
@@ -278,7 +294,9 @@ class MetronomeService extends ChangeNotifier {
     final player = isMainBeat
         ? (accent == BeatAccent.accent ? _accentPlayer : _normalPlayer)
         : _subPlayer;
-    unawaited(player.stop().then((_) => player.resume()));
+    unawaited(
+      player.stop().then((_) => player.resume()).catchError((Object _) {}),
+    );
   }
 
   @override
