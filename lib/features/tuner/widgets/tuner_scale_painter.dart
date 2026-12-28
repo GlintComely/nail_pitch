@@ -226,7 +226,7 @@ class _DbMeterBarState extends State<DbMeterBar> {
             }
           },
           child: SizedBox(
-            width: 58,
+            width: 64,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
@@ -257,7 +257,7 @@ class _DbMeterBarState extends State<DbMeterBar> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 7),
+                      const SizedBox(width: 14),
                       Column(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -282,16 +282,16 @@ class _DbMeterBarState extends State<DbMeterBar> {
 
                 // Horizontal threshold marker line (floating in A, draggable in M).
                 Positioned(
-                  left: 0,
-                  right: 8,
+                  left: 1,
                   top: gateY - 11,
                   child: IgnorePointer(
                     child: SizedBox(
                       height: 22,
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
-                            width: 20,
+                            width: 16,
                             height: widget.autoMode ? 2.0 : 2.6,
                             color: widget.autoMode
                                 ? palette.accentColor
@@ -299,8 +299,8 @@ class _DbMeterBarState extends State<DbMeterBar> {
                           ),
                           if (!widget.autoMode)
                             Container(
-                              width: 10,
-                              height: 10,
+                              width: 9,
+                              height: 9,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
                                 color: palette.nearTuneColor,
@@ -319,7 +319,7 @@ class _DbMeterBarState extends State<DbMeterBar> {
                 // Live mode + dB threshold pill while dragging or gently shown.
                 if (_dragging)
                   Positioned(
-                    left: 34,
+                    left: 36,
                     top: (gateY - 12).clamp(0.0, (h - 24).clamp(0.0, h)),
                     child: IgnorePointer(
                       child: Container(

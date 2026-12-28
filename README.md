@@ -61,8 +61,7 @@ lib/
 
 ## 主要开源依赖
 
-- [`pitch_detector_dart`](https://pub.dev/packages/pitch_detector_dart) — YIN 音高检测
-- [`fftea`](https://pub.dev/packages/fftea) — FFT 与窗函数
+- [`fftea`](https://pub.dev/packages/fftea) — FFT 频谱、窗函数与 FFT 加速多候选 YIN 音高检测
 - [`record`](https://pub.dev/packages/record) — 实时 PCM16 麦克风流采集
 - [`audioplayers`](https://pub.dev/packages/audioplayers) — 录音回放、低延迟节拍器与参考音
 - [`permission_handler`](https://pub.dev/packages/permission_handler) — 麦克风权限管理
@@ -70,14 +69,14 @@ lib/
 
 ## 环境与构建
 
-- 开发验证环境：`Flutter 3.27.0` / `Dart 3.6.0` / `JDK 21` / `Gradle 8.10.2` / `AGP 8.7.3` / `Kotlin 2.1.0` / `Android SDK 35`（`minSdk 23`）
+- 开发验证环境：`Flutter 3.50.4` / `Dart 3.14.4` / `JDK 25` / `Gradle 9.5.0` / `AGP 9.3.1` / `Kotlin 2.4.20` / `Android SDK 36`
 
 ```powershell
 flutter pub get
 flutter analyze
 flutter test
 flutter build apk --debug
-# 或打包按架构拆分的 Release APK（R8 压缩与资源裁剪，arm64-v8a 约 16.4 MB）
+# 或打包按架构拆分的 Release APK（R8 压缩与资源裁剪，arm64-v8a 约 17.0 MB）
 flutter build apk --release --split-per-abi
 # 或连接真机直接运行
 flutter run

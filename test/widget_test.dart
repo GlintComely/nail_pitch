@@ -10,6 +10,7 @@ import 'package:nail_pitch/core/dsp/pitch_analyzer.dart';
 import 'package:nail_pitch/core/dsp/spectrum_analyzer.dart';
 import 'package:nail_pitch/core/dsp/wav_codec.dart';
 import 'package:nail_pitch/core/models/app_settings.dart';
+import 'package:nail_pitch/core/models/pitch_frame.dart';
 import 'package:nail_pitch/core/theme/acoustic_theme.dart';
 import 'package:nail_pitch/features/metronome/metronome_page.dart';
 import 'package:provider/provider.dart';
@@ -134,6 +135,214 @@ void main() {
       );
       expect(allowed.voiced, isTrue);
       expect(allowed.effectiveGateDb, -40.0);
+    });
+
+    test('FFT difference function matches textbook O(N^2) YIN difference exactly', () {
+      const n = 2048;
+      const w = n ~/ 2;
+      final rng = math.Random(7);
+      final buf = Float64List(n);
+      for (int i = 0; i < n; i++) {
+        final t = i / 44100.0;
+        buf[i] = 0.4 * math.sin(2 * math.pi * 329.63 * t) +
+            0.3 * math.sin(2 * math.pi * 659.26 * t) +
+            0.05 * (rng.nextDouble() * 2 - 1);
+      }
+
+      final analyzer = PitchAnalyzer(sampleRate: 44100, bufferSize: n);
+      final fastDiff = analyzer.computeDifference(buf);
+
+      // Verify exact equality at representative lags across [1..w-1].
+      for (final tau in [1, 31, 67, 134, 268, 512, w - 1]) {
+        double naive = 0.0;
+        for (int j = 0; j < w; j++) {
+          final d = buf[j] - buf[j + tau];
+          naive += d * d;
+        }
+        expect(fastDiff[tau], closeTo(naive, 1e-7), reason: 'Mismatch at tau=$tau');
+      }
+    });
+
+    test('does not jump E4 -> E5 when 2nd harmonic formant is +12 dB louder than f0',
+        () async {
+      const sr = 44100;
+      const e4 = 329.6276;
+      const settings = AppSettings(
+        sampleRate: sr,
+        autoSensitivity: false,
+        noiseGateDb: -60.0,
+        smoothingStrength: 0.0,
+      );
+
+      // Case A: bright vowel where 2*f0 (E5) is 4x (+12 dB) stronger than f0 (E4).
+      final brightE4 = _synthTone(
+        sampleRate: sr.toDouble(),
+        length: 2048,
+        harmonicsAmp: {e4: 0.18, e4 * 2: 0.72, e4 * 3: 0.10},
+      );
+      final analyzerA = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      final frameA = await analyzerA.analyze(
+        samples: brightE4,
+        timestampMs: 0,
+        settings: settings,
+      );
+      expect(frameA.voiced, isTrue);
+      expect(frameA.nearestMidi, 64, reason: 'Expected E4 (64), got ${frameA.frequencyHz} Hz');
+      expect(NoteUtils.centsBetween(frameA.frequencyHz, e4).abs(), lessThan(4.0));
+
+      // Case B: extreme mic high-pass where f0 is -16 dB, 2*f0 is 0 dB, 3*f0 is -6 dB.
+      final weakF0E4 = _synthTone(
+        sampleRate: sr.toDouble(),
+        length: 2048,
+        harmonicsAmp: {e4: 0.09, e4 * 2: 0.58, e4 * 3: 0.28, e4 * 4: 0.18},
+      );
+      final analyzerB = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      final frameB = await analyzerB.analyze(
+        samples: weakF0E4,
+        timestampMs: 0,
+        settings: settings,
+      );
+      expect(frameB.voiced, isTrue);
+      expect(frameB.nearestMidi, 64, reason: 'Expected E4 (64), got ${frameB.frequencyHz} Hz');
+      expect(NoteUtils.centsBetween(frameB.frequencyHz, e4).abs(), lessThan(4.0));
+    });
+
+    test('detects true E5 without octave-down error and tracks real E4 -> E5 leap',
+        () async {
+      const sr = 44100;
+      const e4 = 329.6276;
+      const e5 = 659.2551;
+      const settings = AppSettings(
+        sampleRate: sr,
+        autoSensitivity: false,
+        noiseGateDb: -60.0,
+        smoothingStrength: 0.0,
+        octaveGuardEnabled: true,
+      );
+
+      final trueE5 = _synthTone(
+        sampleRate: sr.toDouble(),
+        length: 2048,
+        harmonicsAmp: {e5: 0.55, e5 * 2: 0.25, e5 * 3: 0.12},
+      );
+      final soloAnalyzer = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      final soloFrame = await soloAnalyzer.analyze(
+        samples: trueE5,
+        timestampMs: 0,
+        settings: settings,
+      );
+      expect(soloFrame.voiced, isTrue);
+      expect(soloFrame.nearestMidi, 76, reason: 'Expected E5 (76), got ${soloFrame.frequencyHz} Hz');
+
+      // Now simulate singing E4 for 4 frames then genuinely leaping up to E5.
+      final leapAnalyzer = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      final e4Buf = _synthTone(
+        sampleRate: sr.toDouble(),
+        length: 2048,
+        harmonicsAmp: {e4: 0.25, e4 * 2: 0.60, e4 * 3: 0.20},
+      );
+      for (int i = 0; i < 4; i++) {
+        final f = await leapAnalyzer.analyze(
+          samples: e4Buf,
+          timestampMs: i * 12.0,
+          settings: settings,
+        );
+        expect(f.voiced, isTrue);
+        expect(f.nearestMidi, 64);
+      }
+      // Genuine leap to E5 should confirm and lock onto E5 within 2 frames.
+      PitchFrame? confirmed;
+      for (int i = 4; i < 7; i++) {
+        final f = await leapAnalyzer.analyze(
+          samples: trueE5,
+          timestampMs: i * 12.0,
+          settings: settings,
+        );
+        if (f.voiced) confirmed = f;
+      }
+      expect(confirmed, isNotNull);
+      expect(confirmed!.nearestMidi, 76);
+    });
+
+    test('ignores out-of-range high-frequency hiss while tracking E4', () async {
+      const sr = 44100;
+      const e4 = 329.6276;
+      final buf = _synthTone(
+        sampleRate: sr.toDouble(),
+        length: 2048,
+        harmonicsAmp: {e4: 0.40, e4 * 2: 0.25, 2400.0: 0.20},
+      );
+      final analyzer = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      final frame = await analyzer.analyze(
+        samples: buf,
+        timestampMs: 0,
+        settings: const AppSettings(
+          sampleRate: sr,
+          autoSensitivity: false,
+          noiseGateDb: -60.0,
+          smoothingStrength: 0.0,
+          detectionRange: DetectionRangePreset.voice,
+        ),
+      );
+      expect(frame.voiced, isTrue);
+      expect(frame.nearestMidi, 64);
+    });
+
+    test('holds steady in octave 4 under vibrato, strong 2f0 formant, and mic noise',
+        () async {
+      const sr = 44100;
+      const e4 = 329.6276;
+      const hop = 512;
+      const totalFrames = 24;
+      const totalSamples = 2048 + totalFrames * hop;
+      final rng = math.Random(123);
+      final signal = Float64List(totalSamples);
+
+      // Continuous phase-coherent vibrato E4 (±35 cents @ 5.5 Hz) with
+      // strong 2f0 formant (+10 dB over f0) and background noise.
+      double phase = 0.0;
+      for (int i = 0; i < totalSamples; i++) {
+        final t = i / sr;
+        final vibratoFactor = math.pow(2.0, (35.0 * math.sin(2 * math.pi * 5.5 * t)) / 1200.0);
+        final instFreq = e4 * vibratoFactor;
+        phase += 2.0 * math.pi * instFreq / sr;
+        final noise = (rng.nextDouble() * 2.0 - 1.0) * 0.03;
+        signal[i] = (0.20 * math.sin(phase) +
+                0.62 * math.sin(2.0 * phase) +
+                0.22 * math.sin(3.0 * phase) +
+                0.12 * math.sin(4.0 * phase) +
+                noise)
+            .clamp(-1.0, 1.0);
+      }
+
+      final analyzer = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      const settings = AppSettings(
+        sampleRate: sr,
+        autoSensitivity: false,
+        noiseGateDb: -60.0,
+        smoothingStrength: 0.25,
+        octaveGuardEnabled: true,
+      );
+
+      int voicedCount = 0;
+      for (int f = 0; f < totalFrames; f++) {
+        final start = f * hop;
+        final window = Float64List.sublistView(signal, start, start + 2048);
+        final res = await analyzer.analyze(
+          samples: window,
+          timestampMs: (start / sr) * 1000.0,
+          settings: settings,
+        );
+        if (res.voiced) {
+          voicedCount++;
+          expect(
+            res.midiFloat,
+            inInclusiveRange(63.2, 64.8),
+            reason: 'Frame $f jumped out of E4 band: ${res.midiFloat} (${res.frequencyHz} Hz)',
+          );
+        }
+      }
+      expect(voicedCount, greaterThanOrEqualTo(totalFrames - 1));
     });
   });
 

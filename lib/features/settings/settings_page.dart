@@ -456,7 +456,7 @@ class SettingsPage extends StatelessWidget {
                     color: palette.textSecondary),
                 title: Text('NailPitch', style: TextStyle(color: palette.textPrimary)),
                 subtitle: Text(
-                  'v1.0.0 · 音高监测 / 调音 / 泛音频谱 / 节拍器',
+                  'v1.0.1 · 音高监测 / 调音 / 泛音频谱 / 节拍器',
                   style: TextStyle(color: palette.textSecondary, fontSize: 12),
                 ),
               ),

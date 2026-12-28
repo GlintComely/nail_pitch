@@ -229,7 +229,7 @@ class _TunerPageState extends State<TunerPage> {
                             },
                           )
                         else
-                          const SizedBox(width: 58),
+                          const SizedBox(width: 64),
                         Expanded(
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
