@@ -148,8 +148,8 @@ class _RingBuffer {
   int _writePos = 0;
   int _filled = 0;
 
-  void writeAll(Float64List samples) {
-    for (int i = 0; i < samples.length; i++) {
+  void writeSlice(Float64List samples, int start, int end) {
+    for (int i = start; i < end; i++) {
       _buf[_writePos] = samples[i];
       _writePos = (_writePos + 1) % capacity;
       if (_filled < capacity) _filled++;
@@ -230,39 +230,72 @@ Future<void> _dspWorkerMain(_DspInitArgs init) async {
     } else if (message is _PcmMessage) {
       final bytes = message.bytes.materialize().asUint8List();
       final samples = PcmUtils.pcm16BytesToFloat64(bytes);
-      ring.writeAll(samples);
-      samplesSincePitch += samples.length;
-      samplesSinceSpectrum += samples.length;
+      if (samples.isEmpty) continue;
 
-      // Drop intermediate analysis work rather than building lag if CPU falls behind.
-      if (busy || samplesSincePitch < pitchHop || ring.length < 2048) continue;
+      final sr = settings.sampleRate.toDouble();
+      final chunkStartMs = message.timestampMs - (samples.length / sr) * 1000.0;
+
+      // Cap work per chunk to 8 hops (~93 ms) so bursts never create lag,
+      // while stepping in exact 512-sample (~11.6 ms) hops for smooth curves
+      // even when Android/Bluetooth delivers large PCM buffers.
+      const int maxHopSamples = pitchHop * 8;
+      int offset = 0;
+      if (samples.length > maxHopSamples) {
+        final skip = samples.length - maxHopSamples;
+        ring.writeSlice(samples, 0, skip);
+        samplesSinceSpectrum += skip;
+        offset = skip;
+      }
+
+      if (busy) {
+        ring.writeSlice(samples, offset, samples.length);
+        samplesSincePitch += samples.length - offset;
+        samplesSinceSpectrum += samples.length - offset;
+        continue;
+      }
+
       busy = true;
-      samplesSincePitch = 0;
       try {
-        final pitchWindow = ring.readLatest(2048);
-        final pitchFrame = await pitchAnalyzer.analyze(
-          samples: pitchWindow,
-          timestampMs: message.timestampMs,
-          settings: settings,
-        );
+        while (offset < samples.length) {
+          final needed = math.max(1, pitchHop - samplesSincePitch);
+          final take = math.min(needed, samples.length - offset);
+          ring.writeSlice(samples, offset, offset + take);
+          offset += take;
+          samplesSincePitch += take;
+          samplesSinceSpectrum += take;
 
-        SpectrumFrame? specFrame;
-        if (message.computeSpectrum && samplesSinceSpectrum >= spectrumHop) {
-          samplesSinceSpectrum = 0;
-          final specWindow = ring.readLatest(settings.fftSize);
-          final f0ForHarmonics =
-              lockedF0Hz ?? (pitchFrame.voiced ? pitchFrame.frequencyHz : 0.0);
-          specFrame = spectrumAnalyzer.analyze(
-            samples: specWindow,
-            timestampMs: message.timestampMs,
-            fundamentalHz: f0ForHarmonics,
-            harmonicCount: settings.harmonicCount,
+          if (samplesSincePitch < pitchHop || ring.length < 2048) continue;
+          samplesSincePitch = 0;
+
+          final stepTsMs = chunkStartMs + (offset / sr) * 1000.0;
+          final pitchWindow = ring.readLatest(2048);
+          final pitchFrame = await pitchAnalyzer.analyze(
+            samples: pitchWindow,
+            timestampMs: stepTsMs,
+            settings: settings,
+          );
+
+          final isLastStep = (samples.length - offset) < pitchHop;
+          SpectrumFrame? specFrame;
+          if (isLastStep &&
+              message.computeSpectrum &&
+              samplesSinceSpectrum >= spectrumHop) {
+            samplesSinceSpectrum = 0;
+            final specWindow = ring.readLatest(settings.fftSize);
+            final f0ForHarmonics =
+                lockedF0Hz ?? (pitchFrame.voiced ? pitchFrame.frequencyHz : 0.0);
+            specFrame = spectrumAnalyzer.analyze(
+              samples: specWindow,
+              timestampMs: stepTsMs,
+              fundamentalHz: f0ForHarmonics,
+              harmonicCount: settings.harmonicCount,
+            );
+          }
+
+          init.replyPort.send(
+            DspOutput(pitch: pitchFrame, epoch: epoch, spectrum: specFrame),
           );
         }
-
-        init.replyPort.send(
-          DspOutput(pitch: pitchFrame, epoch: epoch, spectrum: specFrame),
-        );
       } catch (_) {
         // Keep worker alive across any unexpected frame error.
       } finally {

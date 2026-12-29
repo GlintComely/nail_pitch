@@ -112,6 +112,50 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               _DividerLine(palette: palette),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '麦克风输入源',
+                      style: TextStyle(fontSize: 15, color: palette.textPrimary),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      settings.micInputMode == MicInputMode.builtInPreferred
+                          ? '连蓝牙耳机时使用手机内置麦，避免耳机通话降噪吞长音，耳机保持立体声播放'
+                          : '启用蓝牙耳机 SCO 麦克风（部分耳机硬件通话降噪可能吞掉持续单音）',
+                      style: TextStyle(color: palette.textSecondary, fontSize: 12),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<MicInputMode>(
+                        showSelectedIcon: false,
+                        style: const ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        segments: const [
+                          ButtonSegment(
+                            value: MicInputMode.builtInPreferred,
+                            label: Text('手机内置麦（推荐）'),
+                          ),
+                          ButtonSegment(
+                            value: MicInputMode.systemOrBluetooth,
+                            label: Text('蓝牙 / 系统麦'),
+                          ),
+                        ],
+                        selected: {settings.micInputMode},
+                        onSelectionChanged: (s) => settingsCtrl.update(
+                          settings.copyWith(micInputMode: s.first),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _DividerLine(palette: palette),
               SwitchListTile(
                 title: Text('自动灵敏度', style: TextStyle(color: palette.textPrimary)),
                 subtitle: Text(
@@ -456,7 +500,7 @@ class SettingsPage extends StatelessWidget {
                     color: palette.textSecondary),
                 title: Text('NailPitch', style: TextStyle(color: palette.textPrimary)),
                 subtitle: Text(
-                  'v1.0.1 · 音高监测 / 调音 / 泛音频谱 / 节拍器',
+                  'v1.0.2 · 音高监测 / 调音 / 泛音频谱 / 节拍器',
                   style: TextStyle(color: palette.textSecondary, fontSize: 12),
                 ),
               ),

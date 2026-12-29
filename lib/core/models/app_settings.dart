@@ -59,6 +59,18 @@ extension FftWindowTypeX on FftWindowType {
       };
 }
 
+enum MicInputMode {
+  builtInPreferred, // Avoid Bluetooth SCO call-mode ENC; keep A2DP stereo output
+  systemOrBluetooth, // Allow Bluetooth headset SCO microphone
+}
+
+extension MicInputModeX on MicInputMode {
+  String get displayName => switch (this) {
+        MicInputMode.builtInPreferred => '手机内置麦（连蓝牙推荐）',
+        MicInputMode.systemOrBluetooth => '跟随系统 / 蓝牙耳机麦',
+      };
+}
+
 enum DetectionRangePreset {
   voice, // 60 - 1400 Hz
   wideVoice, // 55 - 2200 Hz
@@ -91,6 +103,7 @@ class AppSettings {
     this.a4Frequency = 440.0,
     this.temperament = TemperamentMode.equal12,
     this.sampleRate = 44100,
+    this.micInputMode = MicInputMode.builtInPreferred,
     this.noiseGateDb = -52.0,
     this.autoSensitivity = true,
     this.dbDisplayOffset = 68.0,
@@ -117,6 +130,7 @@ class AppSettings {
   final double a4Frequency;
   final TemperamentMode temperament;
   final int sampleRate;
+  final MicInputMode micInputMode;
   final double noiseGateDb;
   final bool autoSensitivity;
   /// Offset added to dBFS when displaying the Tuner dB meter (default 68 matches
@@ -145,6 +159,7 @@ class AppSettings {
     double? a4Frequency,
     TemperamentMode? temperament,
     int? sampleRate,
+    MicInputMode? micInputMode,
     double? noiseGateDb,
     bool? autoSensitivity,
     double? dbDisplayOffset,
@@ -171,6 +186,7 @@ class AppSettings {
       a4Frequency: a4Frequency ?? this.a4Frequency,
       temperament: temperament ?? this.temperament,
       sampleRate: sampleRate ?? this.sampleRate,
+      micInputMode: micInputMode ?? this.micInputMode,
       noiseGateDb: noiseGateDb ?? this.noiseGateDb,
       autoSensitivity: autoSensitivity ?? this.autoSensitivity,
       dbDisplayOffset: dbDisplayOffset ?? this.dbDisplayOffset,
@@ -200,6 +216,7 @@ class AppSettings {
         'a4Frequency': a4Frequency,
         'temperament': temperament.name,
         'sampleRate': sampleRate,
+        'micInputMode': micInputMode.name,
         'noiseGateDb': noiseGateDb,
         'autoSensitivity': autoSensitivity,
         'dbDisplayOffset': dbDisplayOffset,
@@ -268,6 +285,11 @@ class AppSettings {
         TemperamentMode.equal12,
       ),
       sampleRate: sampleRate,
+      micInputMode: enumByName(
+        MicInputMode.values,
+        json['micInputMode'],
+        MicInputMode.builtInPreferred,
+      ),
       noiseGateDb: numField('noiseGateDb', -52.0, -85.0, -10.0),
       autoSensitivity: boolField('autoSensitivity', true),
       dbDisplayOffset: numField('dbDisplayOffset', 68.0, 0.0, 100.0),

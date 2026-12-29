@@ -344,6 +344,111 @@ void main() {
       }
       expect(voicedCount, greaterThanOrEqualTo(totalFrames - 1));
     });
+
+    test('sustained quiet E4 (-36 dBFS, typical BT mic) does not self-mute under autoSensitivity',
+        () async {
+      const sr = 44100;
+      const e4 = 329.6276;
+      const hop = 512;
+      final rng = math.Random(99);
+      final analyzer = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      const settings = AppSettings(
+        sampleRate: sr,
+        autoSensitivity: true,
+        smoothingStrength: 0.2,
+      );
+
+      // 10 frames of quiet ambient noise (~ -62 dBFS).
+      for (int i = 0; i < 10; i++) {
+        final quiet = Float64List(2048);
+        for (int j = 0; j < 2048; j++) {
+          quiet[j] = (rng.nextDouble() * 2.0 - 1.0) * 0.0014;
+        }
+        await analyzer.analyze(
+          samples: quiet,
+          timestampMs: i * (hop / sr) * 1000.0,
+          settings: settings,
+        );
+      }
+
+      // 160 consecutive frames (~1.86 s) of steady quiet E4 at -36 dBFS.
+      // Previously _noiseFloorDb crept up and muted the tone after ~0.6 s.
+      final quietE4 = _synthTone(
+        sampleRate: sr.toDouble(),
+        length: 2048,
+        harmonicsAmp: {e4: 0.020, e4 * 2: 0.012, e4 * 3: 0.006},
+      );
+      int voicedCount = 0;
+      for (int i = 0; i < 160; i++) {
+        final frame = await analyzer.analyze(
+          samples: quietE4,
+          timestampMs: (10 + i) * (hop / sr) * 1000.0,
+          settings: settings,
+        );
+        if (frame.voiced) {
+          voicedCount++;
+          expect(frame.nearestMidi, 64);
+        }
+      }
+      expect(voicedCount, 160);
+    });
+
+    test('tracks continuous siren wave (E3 <-> A#3) without losing crests', () async {
+      const sr = 44100;
+      const hop = 512;
+      const totalFrames = 140; // ~1.63 seconds (~2.5 wave cycles)
+      const totalSamples = 2048 + totalFrames * hop;
+      final rng = math.Random(2026);
+      final signal = Float64List(totalSamples);
+
+      // Continuous siren sweeping MIDI 52 (E3) <-> MIDI 58 (A#3) at 1.5 Hz,
+      // with slight amplitude dip near crests and background codec-like noise.
+      double phase = 0.0;
+      for (int i = 0; i < totalSamples; i++) {
+        final t = i / sr;
+        final wave = math.sin(2.0 * math.pi * 1.5 * t);
+        final midi = 55.0 + 3.0 * wave;
+        final freq = NoteUtils.midiToFrequency(midi);
+        phase += 2.0 * math.pi * freq / sr;
+        final env = 0.14 - 0.04 * wave; // softer at crests
+        final noise = (rng.nextDouble() * 2.0 - 1.0) * 0.006;
+        signal[i] = (env *
+                (0.65 * math.sin(phase) +
+                    0.45 * math.sin(2.0 * phase) +
+                    0.20 * math.sin(3.0 * phase)) +
+            noise).clamp(-1.0, 1.0);
+      }
+
+      final analyzer = PitchAnalyzer(sampleRate: sr, bufferSize: 2048);
+      const settings = AppSettings(
+        sampleRate: sr,
+        autoSensitivity: true,
+        smoothingStrength: 0.25,
+      );
+
+      int voiced = 0;
+      int maxDropoutStreak = 0;
+      int currentStreak = 0;
+      for (int f = 0; f < totalFrames; f++) {
+        final start = f * hop;
+        final window = Float64List.sublistView(signal, start, start + 2048);
+        final res = await analyzer.analyze(
+          samples: window,
+          timestampMs: (start / sr) * 1000.0,
+          settings: settings,
+        );
+        if (res.voiced) {
+          voiced++;
+          currentStreak = 0;
+          expect(res.midiFloat, inInclusiveRange(51.0, 59.0));
+        } else {
+          currentStreak++;
+          if (currentStreak > maxDropoutStreak) maxDropoutStreak = currentStreak;
+        }
+      }
+      expect(voiced, greaterThanOrEqualTo((totalFrames * 0.96).floor()));
+      expect(maxDropoutStreak, lessThanOrEqualTo(2));
+    });
   });
 
   group('SpectrumAnalyzer', () {

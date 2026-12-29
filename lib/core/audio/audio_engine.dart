@@ -29,7 +29,7 @@ class AudioEngine extends ChangeNotifier {
 
   final SessionRepository sessionRepository;
 
-  final AudioRecorder _recorder = AudioRecorder();
+  AudioRecorder _recorder = AudioRecorder();
   final DspIsolateClient _dsp = DspIsolateClient();
 
   StreamSubscription<Uint8List>? _pcmSub;
@@ -49,6 +49,7 @@ class AudioEngine extends ChangeNotifier {
   int _activeSampleRate = 44100;
   int _totalSamplesReceived = 0;
   int _streamEpoch = 0;
+  String? _activeInputLabel;
 
   final List<PitchFrame> _pitchHistory = <PitchFrame>[];
   static const int _maxLiveFrames = 4000;
@@ -66,6 +67,7 @@ class AudioEngine extends ChangeNotifier {
   bool get isSpectrumEnabled => _spectrumEnabled;
   String? get errorMessage => _errorMessage;
   int get activeSampleRate => _activeSampleRate;
+  String? get activeInputLabel => _activeInputLabel;
   List<PitchFrame> get pitchHistory => _pitchHistory;
   double get recordingDurationMs => _wavWriter?.durationMs ?? 0.0;
 
@@ -106,11 +108,55 @@ class AudioEngine extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettings next) async {
     final srChanged = next.sampleRate != _settings.sampleRate;
+    final micModeChanged = next.micInputMode != _settings.micInputMode;
     _settings = next;
     _dsp.updateSettings(next);
-    if (srChanged && _isListening && !_isRecording) {
+    if ((srChanged || micModeChanged) && _isListening && !_isRecording) {
       await stopListening();
+      if (micModeChanged) {
+        // Recreate AudioRecorder so record_android cleanly tears down or
+        // re-registers its cached BluetoothReceiver SCO routing.
+        await _recreateRecorder();
+      }
       await startListening();
+    }
+  }
+
+  Future<void> _recreateRecorder() async {
+    final old = _recorder;
+    _recorder = AudioRecorder();
+    try {
+      await old.dispose();
+    } catch (_) {}
+  }
+
+  /// Picks a non-Bluetooth microphone (wired/USB headset or phone built-in mic)
+  /// when `MicInputMode.builtInPreferred` is active so Bluetooth headphones stay
+  /// in Hi-Fi A2DP output without earbud SCO call-mode ENC muting steady notes.
+  Future<InputDevice?> _resolvePreferredInputDevice() async {
+    if (_settings.micInputMode != MicInputMode.builtInPreferred) {
+      _activeInputLabel = '系统默认 / 蓝牙耳机';
+      return null;
+    }
+    try {
+      final devices = await _recorder.listInputDevices();
+      InputDevice? wired;
+      InputDevice? builtIn;
+      for (final d in devices) {
+        final lower = d.label.toLowerCase();
+        if (lower.contains('bluetooth') || lower.contains('ble ')) continue;
+        if (lower.contains('wired headset') || lower.contains('usb headset') || lower.contains('usb device')) {
+          wired ??= d;
+        } else if (lower.contains('built-in microphone')) {
+          builtIn ??= d;
+        }
+      }
+      final chosen = wired ?? builtIn;
+      _activeInputLabel = chosen?.label ?? '手机内置麦克风';
+      return chosen;
+    } catch (_) {
+      _activeInputLabel = '手机内置麦克风';
+      return null;
     }
   }
 
@@ -128,18 +174,26 @@ class AudioEngine extends ChangeNotifier {
       _dspSub ??= _dsp.stream.listen(_handleDspOutput);
 
       _activeSampleRate = _settings.sampleRate;
+      final allowBtSco =
+          _settings.micInputMode == MicInputMode.systemOrBluetooth;
+      final preferredDevice = await _resolvePreferredInputDevice();
+
       final config = RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: _activeSampleRate,
         numChannels: 1,
+        device: preferredDevice,
         autoGain: false,
         echoCancel: false,
         noiseSuppress: false,
-        streamBufferSize: 2048,
+        // Let Android AudioRecord allocate minBufferSize * 2 (prevents SCO
+        // buffer underruns while DspIsolate slices into exact 512-sample hops).
+        streamBufferSize: null,
         // Keep capturing uninterrupted when playback/metronome plays alongside.
         audioInterruption: AudioInterruptionMode.none,
-        androidConfig: const AndroidRecordConfig(
+        androidConfig: AndroidRecordConfig(
           audioSource: AndroidAudioSource.mic,
+          manageBluetooth: allowBtSco,
         ),
       );
 

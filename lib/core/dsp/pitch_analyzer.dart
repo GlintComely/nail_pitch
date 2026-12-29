@@ -66,6 +66,7 @@ class PitchAnalyzer {
   final Float64List _cmndf;
 
   double _noiseFloorDb = -68.0;
+  bool _noiseFloorInitialized = false;
   double? _smoothedMidi;
   double? _lastVoicedMidi;
   double _lastVoicedTimestampMs = -1e9;
@@ -79,6 +80,8 @@ class PitchAnalyzer {
   }
 
   void reset() {
+    _noiseFloorDb = -68.0;
+    _noiseFloorInitialized = false;
     _smoothedMidi = null;
     _lastVoicedMidi = null;
     _lastVoicedTimestampMs = -1e9;
@@ -162,18 +165,35 @@ class PitchAnalyzer {
 
     final rmsDb = PcmUtils.computeRmsDb(_centered);
 
-    // Track quiet ambient floor for automatic floating threshold mode.
-    if (rmsDb < _noiseFloorDb) {
-      _noiseFloorDb = _noiseFloorDb * 0.80 + rmsDb * 0.20;
-    } else if (rmsDb < -32.0) {
-      _noiseFloorDb = _noiseFloorDb * 0.985 + rmsDb * 0.015;
+    // Initialize floor conservatively on quiet startup frames, and drop quickly
+    // whenever a quieter ambient frame arrives. Upward adaptation is deferred
+    // until AFTER voicing check so soft sustained singing (e.g. -36 dBFS on
+    // Bluetooth earbuds) never raises the noise floor and mutes itself.
+    if (!_noiseFloorInitialized) {
+      if (rmsDb < -45.0) {
+        _noiseFloorDb = rmsDb.clamp(-78.0, -48.0);
+        _noiseFloorInitialized = true;
+      }
+    } else if (rmsDb < _noiseFloorDb) {
+      _noiseFloorDb = _noiseFloorDb * 0.85 + rmsDb * 0.15;
     }
 
     final effectiveGateDb = settings.autoSensitivity
-        ? (_noiseFloorDb + 12.0).clamp(-66.0, -28.0)
+        ? (_noiseFloorDb + 9.0).clamp(-68.0, -40.0)
         : settings.noiseGateDb;
 
-    if (rmsDb < effectiveGateDb) {
+    final inActivePhrase = _lastVoicedMidi != null &&
+        timestampMs >= _lastVoicedTimestampMs &&
+        (timestampMs - _lastVoicedTimestampMs) <= 140.0;
+    // 3 dB Schmitt-trigger hysteresis prevents gentle dips in waves/sustained
+    // notes from chopping out while keeping note onset strict.
+    final activeGateDb = inActivePhrase ? effectiveGateDb - 3.0 : effectiveGateDb;
+
+    if (rmsDb < activeGateDb) {
+      // Unvoiced quiet frame: allow very slow upward drift only below -46 dBFS.
+      if (rmsDb > _noiseFloorDb && rmsDb < -46.0) {
+        _noiseFloorDb = _noiseFloorDb * 0.997 + rmsDb * 0.003;
+      }
       _smoothedMidi = null;
       _pendingJumpMidi = null;
       _pendingJumpCount = 0;
@@ -204,19 +224,34 @@ class PitchAnalyzer {
     }
 
     // 3. Collect all valid local minima strictly inside [minHz, maxHz].
+    // During an active voiced sweep/vibrato (e.g. siren wave or lossy BT audio),
+    // relax the continuation CMNDF cap slightly for candidates near the ongoing
+    // pitch so rapid glissandi do not drop frames at crests/troughs.
     final tauMin = math.max(2, (_sampleRate / range.maxHz).floor());
     final tauMax = math.min(_halfSize - 2, (_sampleRate / range.minHz).ceil());
-    final maxCmndf = (1.0 - settings.minConfidence).clamp(0.05, 0.55);
+    final onsetMaxCmndf = (1.0 - settings.minConfidence).clamp(0.05, 0.55);
+    final continueMaxCmndf =
+        inActivePhrase ? math.min(0.45, onsetMaxCmndf + 0.12) : onsetMaxCmndf;
 
     final candidates = <_YinCandidate>[];
     double globalMin = double.infinity;
 
     for (int tau = tauMin; tau <= tauMax; tau++) {
       final v = _cmndf[tau];
-      if (v <= maxCmndf && v <= _cmndf[tau - 1] && v < _cmndf[tau + 1]) {
+      if (v <= continueMaxCmndf && v <= _cmndf[tau - 1] && v < _cmndf[tau + 1]) {
         final refinedTau = _parabolicInterpolation(_cmndf, tau);
         final freq = _sampleRate / refinedTau;
         if (freq >= range.minHz && freq <= range.maxHz) {
+          // Enforce strict onset threshold unless continuing near _lastVoicedMidi.
+          if (v > onsetMaxCmndf) {
+            if (!inActivePhrase) continue;
+            final m = NoteUtils.frequencyToMidi(
+              freq,
+              a4Frequency: settings.a4Frequency,
+              temperament: settings.temperament,
+            );
+            if ((m - _lastVoicedMidi!).abs() > 3.0) continue;
+          }
           candidates.add(_YinCandidate(tau: refinedTau, cmndf: v, freqHz: freq));
           if (v < globalMin) globalMin = v;
         }
@@ -224,6 +259,9 @@ class PitchAnalyzer {
     }
 
     if (candidates.isEmpty) {
+      if (rmsDb > _noiseFloorDb && rmsDb < -46.0) {
+        _noiseFloorDb = _noiseFloorDb * 0.997 + rmsDb * 0.003;
+      }
       _pendingJumpMidi = null;
       _pendingJumpCount = 0;
       return PitchFrame.unvoiced(
@@ -232,6 +270,8 @@ class PitchAnalyzer {
         effectiveGateDb: effectiveGateDb,
       );
     }
+
+    final maxCmndf = continueMaxCmndf;
 
     // 4. Primary selection: shortest tau (highest freq) whose dip is close to
     // the global minimum. This immediately rejects weak harmonic dips (e.g.
