@@ -8,6 +8,48 @@ import '../../../core/theme/acoustic_theme.dart';
 /// Paints a pre-rendered waterfall spectrogram [ui.Image] aligned with the
 /// upper FFT spectrum's logarithmic frequency axis, plus a dB color scale gutter.
 class SpectrogramPainter extends CustomPainter {
+  static const int _legendSteps = 6;
+  static List<TextPainter>? _legendCache;
+  static Object? _legendCachePreset;
+  static double _legendMinDb = double.nan;
+  static double _legendMaxDb = double.nan;
+
+  static List<TextPainter> _getLegendPainters(
+    AcousticPalette palette,
+    double minDb,
+    double maxDb,
+  ) {
+    if (_legendCache != null &&
+        _legendCachePreset == palette.preset &&
+        _legendMinDb == minDb &&
+        _legendMaxDb == maxDb) {
+      return _legendCache!;
+    }
+    _legendCachePreset = palette.preset;
+    _legendMinDb = minDb;
+    _legendMaxDb = maxDb;
+    _legendCache = List<TextPainter>.generate(_legendSteps + 1, (i) {
+      final frac = i / _legendSteps;
+      final db = maxDb - frac * (maxDb - minDb);
+      final norm = (1.0 - frac).clamp(0.0, 1.0);
+      final color = db == maxDb ? palette.textSecondary : palette.sampleSpectrogram(norm);
+      final label = db == minDb ? 'dB' : db.toInt().toString();
+      return TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            color: i == 0 ? palette.textSecondary : color,
+            fontSize: 9.5,
+            fontWeight: FontWeight.w600,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+    });
+    return _legendCache!;
+  }
+
   SpectrogramPainter({
     required this.image,
     required this.palette,
@@ -44,26 +86,11 @@ class SpectrogramPainter extends CustomPainter {
     }
 
     // Vertical dB color legend along the left gutter (matching Spectroid).
-    const steps = 6;
-    for (int i = 0; i <= steps; i++) {
-      final frac = i / steps;
-      final db = maxDb - frac * (maxDb - minDb);
+    final legend = _getLegendPainters(palette, minDb, maxDb);
+    for (int i = 0; i <= _legendSteps; i++) {
+      final frac = i / _legendSteps;
       final y = frac * (size.height - 12);
-      final norm = (1.0 - frac).clamp(0.0, 1.0);
-      final color = db == maxDb ? palette.textSecondary : palette.sampleSpectrogram(norm);
-      final label = db == minDb ? 'dB' : db.toInt().toString();
-      final tp = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(
-            color: i == 0 ? palette.textSecondary : color,
-            fontSize: 9.5,
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+      final tp = legend[i];
       tp.paint(canvas, Offset(plotLeft - tp.width - 5, y));
     }
 

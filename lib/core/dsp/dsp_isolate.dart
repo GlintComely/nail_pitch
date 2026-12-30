@@ -256,6 +256,7 @@ Future<void> _dspWorkerMain(_DspInitArgs init) async {
 
       busy = true;
       try {
+        int spectraThisChunk = 0;
         while (offset < samples.length) {
           final needed = math.max(1, pitchHop - samplesSincePitch);
           final take = math.min(needed, samples.length - offset);
@@ -275,12 +276,12 @@ Future<void> _dspWorkerMain(_DspInitArgs init) async {
             settings: settings,
           );
 
-          final isLastStep = (samples.length - offset) < pitchHop;
           SpectrumFrame? specFrame;
-          if (isLastStep &&
-              message.computeSpectrum &&
-              samplesSinceSpectrum >= spectrumHop) {
+          if (message.computeSpectrum &&
+              samplesSinceSpectrum >= spectrumHop &&
+              spectraThisChunk < 2) {
             samplesSinceSpectrum = 0;
+            spectraThisChunk++;
             final specWindow = ring.readLatest(settings.fftSize);
             final f0ForHarmonics =
                 lockedF0Hz ?? (pitchFrame.voiced ? pitchFrame.frequencyHz : 0.0);

@@ -51,6 +51,14 @@ class AudioEngine extends ChangeNotifier {
   int _streamEpoch = 0;
   String? _activeInputLabel;
 
+  // Smooth wall-clock interpolator so 60/120 Hz displays scroll smoothly
+  // between PCM callbacks regardless of Android buffer size.
+  final Stopwatch _wallClock = Stopwatch()..start();
+  double _anchorAudioMs = 0.0;
+  int _anchorWallUs = 0;
+  double _avgChunkMs = 24.0;
+  double _lastDisplayMs = 0.0;
+
   final List<PitchFrame> _pitchHistory = <PitchFrame>[];
   static const int _maxLiveFrames = 4000;
   double _liveRetentionMs = 6000.0;
@@ -70,6 +78,32 @@ class AudioEngine extends ChangeNotifier {
   String? get activeInputLabel => _activeInputLabel;
   List<PitchFrame> get pitchHistory => _pitchHistory;
   double get recordingDurationMs => _wavWriter?.durationMs ?? 0.0;
+
+  /// Returns a monotonic, vsync-smooth playhead timestamp (ms) interpolated
+  /// between incoming PCM chunks with a tiny adaptive lag (~1 chunk) so the
+  /// newest DSP points are already rendered right up to the white playhead.
+  double interpolatedTimeMs() {
+    if (!_isListening || _anchorAudioMs <= 0.0) {
+      return currentTimeMs.value;
+    }
+    final elapsedMs =
+        (_wallClock.elapsedMicroseconds - _anchorWallUs) / 1000.0;
+    final visualLagMs = (_avgChunkMs + 6.0).clamp(18.0, 120.0);
+    final predicted = (_anchorAudioMs - visualLagMs) +
+        elapsedMs.clamp(0.0, visualLagMs + 45.0);
+    var out = predicted.clamp(0.0, _anchorAudioMs);
+    if (out < _lastDisplayMs && (_lastDisplayMs - out) < 60.0) {
+      out = _lastDisplayMs;
+    }
+    _lastDisplayMs = out;
+    return out;
+  }
+
+  void _resetClockAnchor() {
+    _anchorAudioMs = 0.0;
+    _anchorWallUs = _wallClock.elapsedMicroseconds;
+    _lastDisplayMs = 0.0;
+  }
 
   Future<bool> checkOrRequestPermission({bool request = true}) async {
     try {
@@ -178,27 +212,45 @@ class AudioEngine extends ChangeNotifier {
           _settings.micInputMode == MicInputMode.systemOrBluetooth;
       final preferredDevice = await _resolvePreferredInputDevice();
 
-      final config = RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: _activeSampleRate,
-        numChannels: 1,
-        device: preferredDevice,
-        autoGain: false,
-        echoCancel: false,
-        noiseSuppress: false,
-        // Let Android AudioRecord allocate minBufferSize * 2 (prevents SCO
-        // buffer underruns while DspIsolate slices into exact 512-sample hops).
-        streamBufferSize: null,
-        // Keep capturing uninterrupted when playback/metronome plays alongside.
-        audioInterruption: AudioInterruptionMode.none,
-        androidConfig: AndroidRecordConfig(
-          audioSource: AndroidAudioSource.mic,
-          manageBluetooth: allowBtSco,
-        ),
-      );
+      // Prefer low-latency 2048-byte chunks (~23 ms = 43 Hz) on built-in mic
+      // so both Pitch Roll and Harmonics waterfall stay crisp and responsive,
+      // with automatic fallback to larger buffers if a device/BT HAL rejects it.
+      final bufferCandidates = allowBtSco
+          ? const <int?>[4096, null]
+          : const <int?>[2048, 4096, null];
 
-      final stream = await _recorder.startStream(config);
+      Stream<Uint8List>? stream;
+      Object? lastErr;
+      for (final bufSize in bufferCandidates) {
+        final config = RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _activeSampleRate,
+          numChannels: 1,
+          device: preferredDevice,
+          autoGain: false,
+          echoCancel: false,
+          noiseSuppress: false,
+          streamBufferSize: bufSize,
+          // Keep capturing uninterrupted when playback/metronome plays alongside.
+          audioInterruption: AudioInterruptionMode.none,
+          androidConfig: AndroidRecordConfig(
+            audioSource: AndroidAudioSource.mic,
+            manageBluetooth: allowBtSco,
+          ),
+        );
+        try {
+          stream = await _recorder.startStream(config);
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (stream == null) {
+        throw lastErr ?? Exception('无法启动音频采集流');
+      }
+
       _isListening = true;
+      _resetClockAnchor();
       _streamEpoch++;
       _dsp.resetState(_streamEpoch);
 
@@ -289,6 +341,7 @@ class AudioEngine extends ChangeNotifier {
     _pitchHistory.clear();
     _totalSamplesReceived = 0;
     currentTimeMs.value = 0.0;
+    _resetClockAnchor();
     historyTick.value++;
     _streamEpoch++;
     _dsp.resetState(_streamEpoch);
@@ -338,8 +391,13 @@ class AudioEngine extends ChangeNotifier {
 
   void _handlePcmChunk(Uint8List bytes) {
     final samples = bytes.length ~/ 2;
+    if (samples <= 0) return;
     _totalSamplesReceived += samples;
+    final chunkDurationMs = (samples / _activeSampleRate) * 1000.0;
     final tsMs = (_totalSamplesReceived / _activeSampleRate) * 1000.0;
+    _avgChunkMs = _avgChunkMs * 0.85 + chunkDurationMs.clamp(8.0, 140.0) * 0.15;
+    _anchorAudioMs = tsMs;
+    _anchorWallUs = _wallClock.elapsedMicroseconds;
     currentTimeMs.value = tsMs;
 
     final writer = _wavWriter;

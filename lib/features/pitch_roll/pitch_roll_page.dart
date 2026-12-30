@@ -42,7 +42,7 @@ class _PitchRollPageState extends State<PitchRollPage>
   int _outOfZoneStreak = 0;
   DateTime _userPanCooldownUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
-  late final Ticker _followTicker;
+  late final Ticker _frameTicker;
   Duration? _lastTickElapsed;
   AudioEngine? _boundEngine;
   PlaybackService? _boundPlayback;
@@ -62,17 +62,18 @@ class _PitchRollPageState extends State<PitchRollPage>
   @override
   void initState() {
     super.initState();
-    _followTicker = createTicker(_onFollowTick);
+    _frameTicker = createTicker(_onFrameTick);
   }
 
   @override
   void didUpdateWidget(covariant PitchRollPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.isActive && oldWidget.isActive && _followTicker.isActive) {
-      _followTicker.stop();
+    if (!widget.isActive && oldWidget.isActive) {
+      if (_frameTicker.isActive) _frameTicker.stop();
     } else if (widget.isActive && !oldWidget.isActive) {
       _canvasTick.value++;
       _hudTick.value++;
+      _syncFrameTicker();
     }
   }
 
@@ -82,24 +83,52 @@ class _PitchRollPageState extends State<PitchRollPage>
     final engine = context.read<AudioEngine>();
     final playback = context.read<PlaybackService>();
     if (_boundEngine != engine) {
+      _boundEngine?.removeListener(_syncFrameTicker);
       _boundEngine?.latestPitch.removeListener(_onLivePitchForFollow);
       _boundEngine?.historyTick.removeListener(_onEngineHistoryTick);
       _boundEngine?.currentTimeMs.removeListener(_onEngineTimeTick);
       _boundEngine = engine;
+      _boundEngine?.addListener(_syncFrameTicker);
       _boundEngine?.latestPitch.addListener(_onLivePitchForFollow);
       _boundEngine?.historyTick.addListener(_onEngineHistoryTick);
       _boundEngine?.currentTimeMs.addListener(_onEngineTimeTick);
     }
     if (_boundPlayback != playback) {
+      _boundPlayback?.removeListener(_syncFrameTicker);
       _boundPlayback?.positionMs.removeListener(_onPlaybackPosForFollow);
       _boundPlayback = playback;
+      _boundPlayback?.addListener(_syncFrameTicker);
       _boundPlayback?.positionMs.addListener(_onPlaybackPosForFollow);
+    }
+    _syncFrameTicker();
+  }
+
+  bool get _needsSmoothScroll {
+    if (!widget.isActive) return false;
+    if (_inPlaybackMode) {
+      return (_boundPlayback?.isPlaying ?? false) && _scrubTimeMs == null;
+    }
+    return _boundEngine?.isListening ?? false;
+  }
+
+  bool get _needsLazyGlide =>
+      widget.isActive && (_targetCenterMidi - _centerMidiNotifier.value).abs() >= 0.02;
+
+  void _syncFrameTicker() {
+    if (!mounted) return;
+    if (_needsSmoothScroll || _needsLazyGlide) {
+      if (!_frameTicker.isActive) {
+        _lastTickElapsed = null;
+        _frameTicker.start();
+      }
+    } else if (_frameTicker.isActive) {
+      _frameTicker.stop();
     }
   }
 
   void _onEngineHistoryTick() {
     if (!widget.isActive || _inPlaybackMode) return;
-    _canvasTick.value++;
+    if (!_frameTicker.isActive) _canvasTick.value++;
   }
 
   void _onEngineTimeTick() {
@@ -110,7 +139,7 @@ class _PitchRollPageState extends State<PitchRollPage>
       if (sec != _recSeconds.value) _recSeconds.value = sec;
     }
     if (!widget.isActive || _inPlaybackMode) return;
-    _canvasTick.value++;
+    if (!_frameTicker.isActive) _canvasTick.value++;
   }
 
   void _onLivePitchForFollow() {
@@ -122,7 +151,7 @@ class _PitchRollPageState extends State<PitchRollPage>
   void _onPlaybackPosForFollow() {
     if (!widget.isActive || !_inPlaybackMode || _scrubTimeMs != null) return;
     final pos = _boundPlayback?.positionMs.value ?? 0.0;
-    _canvasTick.value++;
+    if (!_frameTicker.isActive) _canvasTick.value++;
     _hudTick.value++;
     _considerLazyFollow(_nearestVoicedFrame(_playbackFrames, pos));
   }
@@ -162,13 +191,10 @@ class _PitchRollPageState extends State<PitchRollPage>
   }
 
   void _ensureTickerRunning() {
-    if (!_followTicker.isActive) {
-      _lastTickElapsed = null;
-      _followTicker.start();
-    }
+    _syncFrameTicker();
   }
 
-  void _onFollowTick(Duration elapsed) {
+  void _onFrameTick(Duration elapsed) {
     final prev = _lastTickElapsed;
     _lastTickElapsed = elapsed;
     final dt = prev == null
@@ -177,26 +203,32 @@ class _PitchRollPageState extends State<PitchRollPage>
 
     final current = _centerMidiNotifier.value;
     final diff = _targetCenterMidi - current;
-    if (diff.abs() < 0.02) {
+    if (diff.abs() >= 0.02) {
+      final dampingStep = diff * (1.0 - math.exp(-dt * 3.4));
+      final maxStep = 10.0 * dt;
+      final step = dampingStep.clamp(-maxStep, maxStep);
+      _centerMidiNotifier.value =
+          (current + step).clamp(_lowBoundMidi, _highBoundMidi);
+    } else if (diff != 0.0) {
       _centerMidiNotifier.value = _targetCenterMidi;
-      _followTicker.stop();
-      return;
     }
 
-    final dampingStep = diff * (1.0 - math.exp(-dt * 3.4));
-    final maxStep = 10.0 * dt;
-    final step = dampingStep.clamp(-maxStep, maxStep);
-    _centerMidiNotifier.value =
-        (current + step).clamp(_lowBoundMidi, _highBoundMidi);
+    if (_needsSmoothScroll) {
+      _canvasTick.value++;
+    } else if (!_needsLazyGlide) {
+      _frameTicker.stop();
+    }
   }
 
   @override
   void dispose() {
+    _boundEngine?.removeListener(_syncFrameTicker);
     _boundEngine?.latestPitch.removeListener(_onLivePitchForFollow);
     _boundEngine?.historyTick.removeListener(_onEngineHistoryTick);
     _boundEngine?.currentTimeMs.removeListener(_onEngineTimeTick);
+    _boundPlayback?.removeListener(_syncFrameTicker);
     _boundPlayback?.positionMs.removeListener(_onPlaybackPosForFollow);
-    _followTicker.dispose();
+    _frameTicker.dispose();
     _centerMidiNotifier.dispose();
     _canvasTick.dispose();
     _hudTick.dispose();
@@ -226,9 +258,9 @@ class _PitchRollPageState extends State<PitchRollPage>
 
     double resolvePlayheadMs() {
       if (_inPlaybackMode) {
-        return _scrubTimeMs ?? playback.positionMs.value;
+        return _scrubTimeMs ?? playback.interpolatedPositionMs();
       }
-      return engine.currentTimeMs.value;
+      return engine.interpolatedTimeMs();
     }
 
     PitchFrame? resolveHudFrame() {
@@ -269,6 +301,7 @@ class _PitchRollPageState extends State<PitchRollPage>
                     repaintListenable: _canvasTick,
                     centerMidiNotifier: _centerMidiNotifier,
                     playheadTimeMs: resolvePlayheadMs,
+                    clipAtPlayhead: !_inPlaybackMode,
                     settings: settings,
                     palette: palette,
                     semitoneHeight: _semitoneHeight,
@@ -278,7 +311,6 @@ class _PitchRollPageState extends State<PitchRollPage>
                         _userPanCooldownUntil =
                             DateTime.now().add(const Duration(milliseconds: 2500));
                         _outOfZoneStreak = 0;
-                        if (_followTicker.isActive) _followTicker.stop();
                         final next = (_centerMidiNotifier.value + deltaMidi)
                             .clamp(lowBound, highBound);
                         _centerMidiNotifier.value = next;
@@ -290,6 +322,7 @@ class _PitchRollPageState extends State<PitchRollPage>
                             : (_loadedSession?.durationMs ?? 0.0);
                         final base = _scrubTimeMs ?? playback.positionMs.value;
                         _scrubTimeMs = (base + deltaTimeMs).clamp(0.0, totalMs);
+                        _syncFrameTicker();
                         _canvasTick.value++;
                         _hudTick.value++;
                       }
@@ -300,6 +333,7 @@ class _PitchRollPageState extends State<PitchRollPage>
                       if (_inPlaybackMode && target != null) {
                         playback.seek(target);
                       }
+                      _syncFrameTicker();
                     },
                     onZoomChanged: (nextH, nextSec) {
                       setState(() {
@@ -461,6 +495,7 @@ class _PitchRollPageState extends State<PitchRollPage>
             _targetCenterMidi = c;
           }
         });
+        _syncFrameTicker();
         _canvasTick.value++;
         _hudTick.value++;
       }
@@ -475,6 +510,7 @@ class _PitchRollPageState extends State<PitchRollPage>
       _inPlaybackMode = false;
       _autoFollow = true;
     });
+    _syncFrameTicker();
     await engine.startRecording();
   }
 
@@ -491,6 +527,7 @@ class _PitchRollPageState extends State<PitchRollPage>
       await _loadSession(repo.sessions.first, repo, playback);
     } else if (!_inPlaybackMode) {
       setState(() => _inPlaybackMode = true);
+      _syncFrameTicker();
     }
     await playback.play();
   }
@@ -527,6 +564,7 @@ class _PitchRollPageState extends State<PitchRollPage>
         _targetCenterMidi = clamped;
       }
     });
+    _syncFrameTicker();
     _canvasTick.value++;
     _hudTick.value++;
   }
@@ -544,6 +582,7 @@ class _PitchRollPageState extends State<PitchRollPage>
       _inPlaybackMode = false;
       _autoFollow = true;
     });
+    _syncFrameTicker();
     _canvasTick.value++;
     _hudTick.value++;
   }
@@ -675,6 +714,7 @@ class _PitchRollPageState extends State<PitchRollPage>
                                       _playbackFrames = const [];
                                       _inPlaybackMode = false;
                                     });
+                                    _syncFrameTicker();
                                   }
                                   await repository.deleteSession(s);
                                 },

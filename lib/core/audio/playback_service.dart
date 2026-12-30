@@ -22,9 +22,23 @@ class PlaybackService extends ChangeNotifier {
   double _durationMs = 0.0;
   final ValueNotifier<double> positionMs = ValueNotifier<double>(0.0);
 
+  final Stopwatch _wallClock = Stopwatch()..start();
+  double _anchorPosMs = 0.0;
+  int _anchorWallUs = 0;
+
   String? get loadedPath => _loadedPath;
   bool get isPlaying => _isPlaying;
   double get durationMs => _durationMs;
+
+  /// Smoothly interpolates playback position between Android MediaPlayer's
+  /// ~200 ms position callbacks so Pitch Roll scrolls at 60/120 fps.
+  double interpolatedPositionMs() {
+    if (!_isPlaying) return positionMs.value;
+    final elapsedMs =
+        (_wallClock.elapsedMicroseconds - _anchorWallUs) / 1000.0;
+    final maxMs = _durationMs > 0 ? _durationMs : double.infinity;
+    return (_anchorPosMs + elapsedMs.clamp(0.0, 260.0)).clamp(0.0, maxMs);
+  }
 
   Future<void> _configure() async {
     await _player.setPlayerMode(PlayerMode.mediaPlayer);
@@ -39,7 +53,10 @@ class PlaybackService extends ChangeNotifier {
       ),
     );
     _posSub = _player.onPositionChanged.listen((d) {
-      positionMs.value = d.inMilliseconds.toDouble();
+      final ms = d.inMilliseconds.toDouble();
+      _anchorPosMs = ms;
+      _anchorWallUs = _wallClock.elapsedMicroseconds;
+      positionMs.value = ms;
     });
     _durSub = _player.onDurationChanged.listen((d) {
       _durationMs = d.inMilliseconds.toDouble();
@@ -47,8 +64,11 @@ class PlaybackService extends ChangeNotifier {
     });
     _stateSub = _player.onPlayerStateChanged.listen((state) {
       _isPlaying = state == PlayerState.playing;
+      _anchorPosMs = positionMs.value;
+      _anchorWallUs = _wallClock.elapsedMicroseconds;
       if (state == PlayerState.completed) {
         _completed = true;
+        _anchorPosMs = 0.0;
         positionMs.value = 0.0;
       } else if (state == PlayerState.playing) {
         _completed = false;
@@ -100,6 +120,8 @@ class PlaybackService extends ChangeNotifier {
         ? targetMs.clamp(0.0, _durationMs)
         : targetMs.clamp(0.0, double.infinity);
     positionMs.value = clamped;
+    _anchorPosMs = clamped;
+    _anchorWallUs = _wallClock.elapsedMicroseconds;
     await _player.seek(Duration(milliseconds: clamped.round()));
   }
 

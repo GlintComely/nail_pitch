@@ -20,6 +20,7 @@ class PianoRollCanvas extends StatefulWidget {
     required this.repaintListenable,
     required this.centerMidiNotifier,
     required this.playheadTimeMs,
+    this.clipAtPlayhead = false,
     required this.settings,
     required this.palette,
     required this.semitoneHeight,
@@ -34,6 +35,7 @@ class PianoRollCanvas extends StatefulWidget {
   final Listenable repaintListenable;
   final ValueNotifier<double> centerMidiNotifier;
   final double Function() playheadTimeMs;
+  final bool clipAtPlayhead;
   final AppSettings settings;
   final AcousticPalette palette;
   final double semitoneHeight;
@@ -172,6 +174,7 @@ class _PianoRollCanvasState extends State<PianoRollCanvas> {
                   repaintListenable: _mergedRepaint,
                   centerMidiNotifier: widget.centerMidiNotifier,
                   playheadTimeMs: widget.playheadTimeMs,
+                  clipAtPlayhead: widget.clipAtPlayhead,
                   settings: widget.settings,
                   palette: widget.palette,
                   semitoneHeight: widget.semitoneHeight,
@@ -235,6 +238,7 @@ class _PianoRollPainter extends CustomPainter {
     required this.repaintListenable,
     required this.centerMidiNotifier,
     required this.playheadTimeMs,
+    required this.clipAtPlayhead,
     required this.settings,
     required this.palette,
     required this.semitoneHeight,
@@ -246,6 +250,7 @@ class _PianoRollPainter extends CustomPainter {
   final Listenable repaintListenable;
   final ValueNotifier<double> centerMidiNotifier;
   final double Function() playheadTimeMs;
+  final bool clipAtPlayhead;
   final AppSettings settings;
   final AcousticPalette palette;
   final double semitoneHeight;
@@ -371,10 +376,13 @@ class _PianoRollPainter extends CustomPainter {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), _timeGridPaint);
     }
 
-    // 3. Clipped pitch trace.
+    // 3. Clipped pitch trace (in live mode clip strictly at the playhead so
+    // buffered ~1-chunk lookahead glides right into the line with zero overhang).
+    final traceClipWidth =
+        clipAtPlayhead ? math.max(0.0, playheadX - plotLeft) : plotWidth;
     canvas.save();
-    canvas.clipRect(Rect.fromLTWH(plotLeft, 0, plotWidth, size.height));
-    _drawPitchTrace(
+    canvas.clipRect(Rect.fromLTWH(plotLeft, 0, traceClipWidth, size.height));
+    final headDot = _drawPitchTrace(
       canvas: canvas,
       headMs: headMs,
       startMs: startMs,
@@ -391,10 +399,21 @@ class _PianoRollPainter extends CustomPainter {
       Offset(playheadX, size.height),
       _playheadPaint,
     );
+
+    // 5. Glowing playhead indicator dot rendered cleanly on top of the line.
+    if (headDot != null) {
+      canvas.save();
+      canvas.clipRect(Rect.fromLTWH(plotLeft, 0, plotWidth, size.height));
+      _dotPaint.color = headDot.color.withValues(alpha: 0.28);
+      canvas.drawCircle(headDot.offset, 8.5, _dotPaint);
+      _dotPaint.color = headDot.color;
+      canvas.drawCircle(headDot.offset, 4.2, _dotPaint);
+      canvas.restore();
+    }
     canvas.restore();
   }
 
-  void _drawPitchTrace({
+  ({Offset offset, Color color})? _drawPitchTrace({
     required Canvas canvas,
     required double headMs,
     required double startMs,
@@ -403,23 +422,26 @@ class _PianoRollPainter extends CustomPainter {
     required double pxPerMs,
     required double Function(double) midiToY,
   }) {
-    if (frames.isEmpty) return;
+    if (frames.isEmpty) return null;
 
     final lo = _lowerBound(frames, startMs - 100);
     final hi = _upperBound(frames, endMs + 100);
-    if (lo >= hi) return;
+    if (lo >= hi) return null;
 
     PitchFrame? prev;
     Offset? prevPt;
     PitchFrame? headNearest;
     double bestHeadDist = 60.0;
+    ({Offset offset, Color color})? interpolatedDot;
 
     for (int i = lo; i < hi; i++) {
       final f = frames[i];
-      final d = (f.timestampMs - headMs).abs();
-      if (d < bestHeadDist && f.voiced) {
-        bestHeadDist = d;
-        headNearest = f;
+      if (f.voiced && (!clipAtPlayhead || f.timestampMs <= headMs + 1.0)) {
+        final d = (f.timestampMs - headMs).abs();
+        if (d < bestHeadDist) {
+          bestHeadDist = d;
+          headNearest = f;
+        }
       }
 
       if (!f.voiced) {
@@ -439,6 +461,14 @@ class _PianoRollPainter extends CustomPainter {
         if (gapMs <= 140 && jumpSemitones <= 6.0) {
           _linePaint.color = color;
           canvas.drawLine(prevPt, pt, _linePaint);
+          if (prev.timestampMs <= headMs && f.timestampMs >= headMs && gapMs > 0.01) {
+            final frac = ((headMs - prev.timestampMs) / gapMs).clamp(0.0, 1.0);
+            final interpMidi = prev.midiFloat + (f.midiFloat - prev.midiFloat) * frac;
+            interpolatedDot = (
+              offset: Offset(playheadX, midiToY(interpMidi)),
+              color: frac < 0.5 ? _frameColor(prev) : color,
+            );
+          }
         } else {
           _dotPaint.color = color;
           canvas.drawCircle(pt, 1.5, _dotPaint);
@@ -452,15 +482,13 @@ class _PianoRollPainter extends CustomPainter {
       prevPt = pt;
     }
 
+    if (interpolatedDot != null) return interpolatedDot;
     if (headNearest != null) {
-      final dotColor = _frameColor(headNearest);
       final hx = playheadX + (headNearest.timestampMs - headMs) * pxPerMs;
       final hy = midiToY(headNearest.midiFloat);
-      _dotPaint.color = dotColor.withValues(alpha: 0.28);
-      canvas.drawCircle(Offset(hx, hy), 8.5, _dotPaint);
-      _dotPaint.color = dotColor;
-      canvas.drawCircle(Offset(hx, hy), 4.2, _dotPaint);
+      return (offset: Offset(hx, hy), color: _frameColor(headNearest));
     }
+    return null;
   }
 
   Color _frameColor(PitchFrame f) {
@@ -503,6 +531,7 @@ class _PianoRollPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _PianoRollPainter oldDelegate) {
     return oldDelegate.frames != frames ||
+        oldDelegate.clipAtPlayhead != clipAtPlayhead ||
         oldDelegate.settings != settings ||
         oldDelegate.palette != palette ||
         oldDelegate.semitoneHeight != semitoneHeight ||
